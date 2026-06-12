@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>图片扭曲效果 · 演示入口</title>
+<style>
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-content: center; gap: 14px;
+    background: #111114; color: #fff; font: 15px/1.6 system-ui, sans-serif; padding: 40px;
+  }
+  h1 { font-size: 20px; letter-spacing: .12em; margin: 0 0 10px; }
+  a.card {
+    display: block; padding: 18px 22px; border: 1px solid #333; border-radius: 14px;
+    color: #fff; text-decoration: none; transition: border-color .2s, transform .2s;
+    max-width: 520px;
+  }
+  a.card:hover { border-color: #888; transform: translateY(-2px); }
+  a.card b { display: block; font-size: 16px; margin-bottom: 4px; }
+  a.card span { color: #999; font-size: 13px; }
+  p.note { color: #777; font-size: 12px; max-width: 520px; }
+</style>
+</head>
+<body>
+  <h1>图片扭曲效果 DEMOS</h1>
+
+  <a class="card" href="skills/webgl-image-distortion/templates/edge-flare.html">
+    <b>Edge Flare 边缘扇形翻折</b>
+    <span>system.studio 风格 · 滚轮或拖拽 · 右上角面板可实时切换横/竖向、调节色散等参数</span>
+  </a>
+
+  <p class="note">图片加载失败时会回退为程序生成的渐变纹理，效果逻辑不受影响。<br>
+  分析文档见 ANALYSIS.md · 调参说明见 skills/webgl-image-distortion/SKILL.md</p>
+</body>
+</html>

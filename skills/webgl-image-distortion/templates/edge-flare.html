@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edge Flare Gallery — system.studio 风格</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111114; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; }
+  .title {
+    position: fixed; left: 32px; top: 28px; color: #fff;
+    font: 600 15px/1.3 system-ui, sans-serif; letter-spacing: .14em; opacity: .85;
+    pointer-events: none;
+  }
+  .hint {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    color: #fff; font: 500 12px/1.4 system-ui, sans-serif; letter-spacing: .1em;
+    opacity: .5; pointer-events: none;
+  }
+  /* ---- 控制面板 ---- */
+  .panel {
+    position: fixed; right: 20px; top: 20px; z-index: 10; width: 232px;
+    background: rgba(22,22,28,.82); backdrop-filter: blur(14px);
+    border: 1px solid rgba(255,255,255,.12); border-radius: 14px;
+    color: #eee; font: 500 12px/1.4 system-ui, sans-serif;
+    padding: 12px 14px; user-select: none;
+  }
+  .panel .head {
+    display: flex; justify-content: space-between; align-items: center;
+    letter-spacing: .12em; font-size: 11px; color: #aaa;
+    cursor: grab; touch-action: none;
+  }
+  .panel .head:active { cursor: grabbing; }
+  .panel .reset {
+    width: 100%; margin-top: 14px; padding: 7px 0; border-radius: 8px;
+    border: 1px solid rgba(255,255,255,.18); background: transparent;
+    color: #ccc; font: inherit; cursor: pointer; letter-spacing: .06em;
+  }
+  .panel .reset:hover { border-color: #fff; color: #fff; }
+  .panel .head b { color: #fff; }
+  .panel.folded .body { display: none; }
+  .panel .seg {
+    display: flex; gap: 6px; margin: 10px 0 4px;
+  }
+  .panel .seg button {
+    flex: 1; padding: 6px 0; border-radius: 8px; border: 1px solid rgba(255,255,255,.15);
+    background: transparent; color: #bbb; font: inherit; cursor: pointer;
+  }
+  .panel .seg button.active { background: #fff; color: #111; border-color: #fff; }
+  .panel .row {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-top: 10px; gap: 10px;
+  }
+  .panel .row label { flex: 1; color: #ccc; }
+  .panel .row em { font-style: normal; color: #888; font-size: 11px; margin-left: 5px; }
+  .panel input[type=range] {
+    width: 110px; accent-color: #fff; cursor: pointer;
+  }
+  .panel input[type=checkbox] { accent-color: #fff; width: 16px; height: 16px; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div class="title">EDGE FLARE</div>
+<div class="hint">滚动 / 拖拽 · SCROLL OR DRAG</div>
+
+<div class="panel" id="panel">
+  <div class="head" id="panelHead"><b>参数 CONTROLS</b><span id="foldIcon">−</span></div>
+  <div class="body">
+    <div class="seg">
+      <button id="dirH">横向</button>
+      <button id="dirV">竖向</button>
+    </div>
+    <div id="sliders"></div>
+    <button class="reset" id="reset">恢复默认值 RESET</button>
+  </div>
+</div>
+
+<script>
+// ============================================================
+// 可调参数 —— 默认值即 system.studio 生产环境实测值
+// ============================================================
+const CONFIG = {
+  // 'horizontal' 横向滚动（原站行为）| 'vertical' 竖向滚动
+  // 也可用 URL 参数切换：edge-flare.html?dir=vertical
+  direction: new URLSearchParams(location.search).get('dir') || 'horizontal',
+  fan: 0.6,        // 边缘最大放大量（原值 0.6 = 放大 60%）
+  edgeZone: 0.1,   // 视口（滚动轴方向）的多少比例算"边缘区"（原值 0.1）
+  edgePow: 2.6,    // 弯曲曲线指数，越大末端越突然上翘（原值 2.6）
+  chroma: 0.02,    // CRT 色散强度（原值 0.02；设为 0 即关闭色散）
+  radius: 18,      // 瓷砖圆角 px
+  segsX: 48,       // 网格细分（原值 48×14）
+  segsY: 14,
+  ease: 0.08,      // 滚动缓动
+  maxDPR: 2,       // 原站上限 3，demo 用 2 更稳
+  tileCount: 10,
+  gap: 28,
+  // 每块瓷砖的图片来源（CORS 允许时生效，失败回退程序纹理）
+  srcFor: i => `https://picsum.photos/seed/flare${i}/900/1200`,
+};
+
+// ============================================================
+// Shader —— 改编自 system.studio 生产代码
+// 简化点：全瓷砖 GL 渲染，去掉 DOM↔GL 接缝（seam）逻辑
+// ============================================================
+const VERT = `
+precision highp float;
+attribute vec2 aUv;            // 0..1，y 向下
+uniform vec2 uResolution;      // CSS px
+uniform vec4 uRect;            // 瓷砖屏幕矩形 left, top, width, height（CSS px，y 向下）
+uniform float uBandCenter;     // 共享中线：整排瓷砖作为一张布一起弯
+uniform float uFan;
+uniform float uEdgeZone;
+uniform float uEdgePow;
+uniform float uLeftGate;       // 轨道开头/结尾压平
+uniform float uRightGate;
+uniform float uAxis;           // 0 = 横向滚动（沿 x 检测边缘，沿 y 扇开）；1 = 竖向滚动
+varying vec2 vUv;
+varying float vEdge;
+
+void main() {
+  vUv = aUv;
+  vec2 screen = uRect.xy + aUv * uRect.zw;
+
+  // 滚动轴上的归一化位置 0..1（横向滚动取 x，竖向滚动取 y）
+  float along = mix(screen.x / uResolution.x, screen.y / uResolution.y, uAxis);
+  float dist = min(along, 1.0 - along);    // 离最近边缘的距离
+  // 用幂次线性 ramp 替代原站的 smoothstep：smoothstep 在屏幕边缘处斜率归零，
+  // 轮廓会"拱"出圆肩；线性 ramp 在屏幕边缘保持陡峭，瓷砖以直边离开屏幕。
+  float t = clamp(1.0 - dist / uEdgeZone, 0.0, 1.0);
+  float edge = pow(t, uEdgePow);
+  edge *= mix(uLeftGate, uRightGate, step(0.5, along));
+
+  // 核心：以共享中线为轴、沿"垂直于滚动轴"的方向放大 → 扇形张开
+  float scale = 1.0 + uFan * edge;
+  float x = mix(screen.x, uBandCenter + (screen.x - uBandCenter) * scale, uAxis);
+  float y = mix(uBandCenter + (screen.y - uBandCenter) * scale, screen.y, uAxis);
+
+  float nx = x / uResolution.x * 2.0 - 1.0;
+  float ny = 1.0 - y / uResolution.y * 2.0;
+  gl_Position = vec4(nx, ny, 0.0, 1.0);
+  vEdge = edge;
+}`;
+
+const FRAG = `
+precision highp float;
+uniform sampler2D tMap;
+uniform float uChroma;
+uniform vec2 uUvScale;     // object-fit: cover 裁剪
+uniform vec2 uUvOffset;
+uniform vec2 uTileSize;    // 瓷砖 px 尺寸（圆角 SDF 用）
+uniform float uRadius;
+uniform float uAxis;       // 与顶点着色器一致：色散沿扇开方向偏移
+varying vec2 vUv;
+varying float vEdge;
+
+void main() {
+  vec2 uv = uUvOffset + vUv * uUvScale;
+  vec4 base = texture2D(tMap, uv);
+
+  float fx = smoothstep(0.0, 0.05, vEdge);
+
+  // CRT 风格色散：R/B 沿扇开方向反向偏移，越弯越散
+  float ca = uChroma * fx * (0.4 + vEdge);
+  vec2 caVec = mix(vec2(0.0, ca), vec2(ca, 0.0), uAxis);
+  float r = texture2D(tMap, uv + caVec).r;
+  float b = texture2D(tMap, uv - caVec).b;
+
+  float mask = 1.0;
+  // 圆角：有符号圆角矩形 SDF，1.5px 软边
+  if (uRadius > 0.0) {
+    vec2 q = abs(vUv * uTileSize - uTileSize * 0.5) - uTileSize * 0.5 + uRadius;
+    float d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - uRadius;
+    mask *= 1.0 - smoothstep(0.0, 1.5, d);
+  }
+
+  vec3 rgb = mix(base.rgb, vec3(r, base.g, b), fx);
+  gl_FragColor = vec4(rgb, 1.0) * mask;   // 预乘 alpha
+}`;
+
+// ============================================================
+// WebGL 骨架
+// ============================================================
+const canvas = document.getElementById('gl');
+const gl = canvas.getContext('webgl', { antialias: true, alpha: false });
+if (!gl) { document.querySelector('.hint').textContent = '当前环境不支持 WebGL'; throw new Error('no webgl'); }
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FRAG));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+
+// 细分平面网格（uv 空间 0..1，y 向下），所有瓷砖共用
+const { segsX, segsY } = CONFIG;
+const verts = [], idx = [];
+for (let y = 0; y <= segsY; y++)
+  for (let x = 0; x <= segsX; x++)
+    verts.push(x / segsX, y / segsY);
+for (let y = 0; y < segsY; y++)
+  for (let x = 0; x < segsX; x++) {
+    const a = y * (segsX + 1) + x, b = a + 1, c = a + segsX + 1, d = c + 1;
+    idx.push(a, c, b, b, c, d);
+  }
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+const locUv = gl.getAttribLocation(prog, 'aUv');
+gl.enableVertexAttribArray(locUv);
+gl.vertexAttribPointer(locUv, 2, gl.FLOAT, false, 0, 0);
+
+const U = {};
+for (const n of ['uResolution','uRect','uBandCenter','uFan','uEdgeZone','uEdgePow',
+                 'uLeftGate','uRightGate','uAxis','uChroma','uUvScale','uUvOffset','uTileSize','uRadius'])
+  U[n] = gl.getUniformLocation(prog, n);
+
+gl.enable(gl.BLEND);
+gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);   // 预乘 alpha
+gl.clearColor(0x11/255, 0x11/255, 0x14/255, 1);
+
+// ============================================================
+// 瓷砖：纹理 + 程序回退
+// ============================================================
+const PALETTE = [['#1b2a6b','#4361ee'],['#e0532f','#f2b705'],['#0b6e4f','#9ef01a'],
+                 ['#7209b7','#f72585'],['#22223b','#9a8c98'],['#283618','#dda15e']];
+function makeTile(i) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  const tile = { tex, w: 900, h: 1200 };
+  const fallback = () => {
+    const c = document.createElement('canvas');
+    c.width = 900; c.height = 1200;
+    const x = c.getContext('2d');
+    const [c0, c1] = PALETTE[i % PALETTE.length];
+    const g = x.createLinearGradient(0, 0, 900, 1200);
+    g.addColorStop(0, c0); g.addColorStop(1, c1);
+    x.fillStyle = g; x.fillRect(0, 0, 900, 1200);
+    x.fillStyle = 'rgba(255,255,255,.92)';
+    x.font = '700 280px system-ui, sans-serif';
+    x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(String(i + 1).padStart(2, '0'), 450, 600);
+    upload(c, 900, 1200);
+  };
+  const upload = (src, w, h) => {
+    tile.w = w; tile.h = h;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);  // 几何 uv.y 向下，与图片行序一致
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+  };
+  fallback();
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => upload(img, img.naturalWidth, img.naturalHeight);
+  img.src = CONFIG.srcFor(i);
+  return tile;
+}
+const tiles = Array.from({ length: CONFIG.tileCount }, (_, i) => makeTile(i));
+
+// ============================================================
+// 布局 + 滚动驱动
+// ============================================================
+let horizontal = CONFIG.direction !== 'vertical';
+let vw = 0, vh = 0, tileW = 0, tileH = 0, contentStart = 0, maxScroll = 0;
+let mainSize = 0;   // 滚动轴方向的视口尺寸
+let scroll = 0, scrollTarget = 0;
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, CONFIG.maxDPR);
+  vw = innerWidth; vh = innerHeight;
+  canvas.width = Math.round(vw * dpr);
+  canvas.height = Math.round(vh * dpr);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  if (horizontal) {
+    tileW = Math.min(400, vw * 0.34);
+    tileH = Math.min(tileW * 1.32, vh * 0.66);
+  } else {
+    tileH = Math.min(400, vh * 0.34);
+    tileW = Math.min(tileH * 1.32, vw * 0.66);
+  }
+  mainSize = horizontal ? vw : vh;
+  contentStart = mainSize * 0.12;
+  const tileMain = horizontal ? tileW : tileH;
+  const total = CONFIG.tileCount * (tileMain + CONFIG.gap) - CONFIG.gap;
+  maxScroll = Math.max(0, contentStart * 2 + total - mainSize);
+  scrollTarget = Math.min(scrollTarget, maxScroll);
+}
+addEventListener('resize', resize, { passive: true });
+resize();
+
+// 滚轮（垂直滚轮在横向模式下转为横移，原站行为）
+addEventListener('wheel', e => {
+  let d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+  if (e.deltaMode === 1) d *= 16; else if (e.deltaMode === 2) d *= vh;
+  scrollTarget = Math.max(0, Math.min(maxScroll, scrollTarget + d));
+}, { passive: true });
+
+// 拖拽（沿滚动轴）
+let dragging = false, lastP = 0;
+const pointerPos = e => horizontal ? e.clientX : e.clientY;
+canvas.addEventListener('pointerdown', e => { dragging = true; lastP = pointerPos(e); });
+addEventListener('pointermove', e => {
+  if (!dragging) return;
+  scrollTarget = Math.max(0, Math.min(maxScroll, scrollTarget - (pointerPos(e) - lastP) * 1.6));
+  lastP = pointerPos(e);
+});
+addEventListener('pointerup', () => dragging = false);
+
+// ============================================================
+// 渲染循环
+// ============================================================
+function frame() {
+  requestAnimationFrame(frame);
+  scroll += (scrollTarget - scroll) * CONFIG.ease;
+
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniform2f(U.uResolution, vw, vh);
+  gl.uniform1f(U.uBandCenter, (horizontal ? vh : vw) / 2);
+  gl.uniform1f(U.uFan, reduced ? 0 : CONFIG.fan);
+  gl.uniform1f(U.uEdgeZone, CONFIG.edgeZone);
+  gl.uniform1f(U.uEdgePow, CONFIG.edgePow);
+  gl.uniform1f(U.uAxis, horizontal ? 0 : 1);
+  gl.uniform1f(U.uChroma, reduced ? 0 : CONFIG.chroma);
+  gl.uniform1f(U.uRadius, CONFIG.radius);
+
+  // 轨道两端压平（原站 uLeftGate / uRightGate 逻辑）
+  const edgePx = Math.max(CONFIG.edgeZone * mainSize, 1);
+  gl.uniform1f(U.uLeftGate, Math.max(0, Math.min(1, scroll / edgePx)));
+  gl.uniform1f(U.uRightGate, Math.max(0, Math.min(1, (maxScroll - scroll) / edgePx)));
+
+  const tileMain = horizontal ? tileW : tileH;
+  const crossPos = horizontal ? (vh - tileH) / 2 : (vw - tileW) / 2;
+  for (let i = 0; i < tiles.length; i++) {
+    const mainPos = contentStart + i * (tileMain + CONFIG.gap) - scroll;
+    if (mainPos + tileMain < -tileMain || mainPos > mainSize + tileMain) continue;  // 视口外剔除
+
+    const left = horizontal ? mainPos : crossPos;
+    const top = horizontal ? crossPos : mainPos;
+    gl.uniform4f(U.uRect, left, top, tileW, tileH);
+    gl.uniform2f(U.uTileSize, tileW, tileH);
+
+    // object-fit: cover
+    const t = tiles[i];
+    const ra = tileW / tileH, ia = t.w / t.h;
+    let sx = 1, sy = 1;
+    if (ia > ra) sx = ra / ia; else sy = ia / ra;
+    gl.uniform2f(U.uUvScale, sx, sy);
+    gl.uniform2f(U.uUvOffset, (1 - sx) / 2, (1 - sy) / 2);
+
+    gl.bindTexture(gl.TEXTURE_2D, t.tex);
+    gl.drawElements(gl.TRIANGLES, idx.length, gl.UNSIGNED_SHORT, 0);
+  }
+}
+requestAnimationFrame(frame);
+
+// ============================================================
+// 控制面板：方向切换 / 色散开关 / 实时调参
+// ============================================================
+const $ = id => document.getElementById(id);
+const dirH = $('dirH'), dirV = $('dirV');
+
+// 默认值快照（用于 RESET）
+const DEFAULTS = { ...CONFIG, horizontal };
+const sliderRefs = {};   // key → { input, show }
+
+function setDirection(h) {
+  horizontal = h;
+  dirH.classList.toggle('active', h);
+  dirV.classList.toggle('active', !h);
+  resize();
+  scroll = Math.min(scroll, maxScroll);
+  scrollTarget = Math.min(scrollTarget, maxScroll);
+}
+dirH.onclick = () => setDirection(true);
+dirV.onclick = () => setDirection(false);
+setDirection(horizontal);
+
+// [CONFIG 键, 显示名, min, max, step]
+const SLIDERS = [
+  ['chroma',   '色散幅度',  0,    0.06, 0.002],
+  ['fan',      '弯曲强度',  0,    1.2,  0.02],
+  ['edgeZone', '边缘区宽',  0.05, 0.3,  0.01],
+  ['edgePow',  '曲线指数',  1,    5,    0.1],
+  ['radius',   '圆角',      0,    40,   1],
+  ['ease',     '滚动缓动',  0.02, 0.3,  0.01],
+];
+const slidersBox = $('sliders');
+for (const [key, name, min, max, step] of SLIDERS) {
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.innerHTML = `<label>${name}<em></em></label>` +
+    `<input type="range" min="${min}" max="${max}" step="${step}" value="${CONFIG[key]}">`;
+  const em = row.querySelector('em'), input = row.querySelector('input');
+  const show = v => { em.textContent = (+v).toFixed(step < 0.01 ? 3 : step < 1 ? 2 : 0); };
+  show(CONFIG[key]);
+  input.oninput = () => { CONFIG[key] = +input.value; show(input.value); };
+  sliderRefs[key] = { input, show };
+  slidersBox.appendChild(row);
+}
+
+// 恢复默认值
+$('reset').onclick = () => {
+  for (const key in sliderRefs) {
+    CONFIG[key] = DEFAULTS[key];
+    sliderRefs[key].input.value = DEFAULTS[key];
+    sliderRefs[key].show(DEFAULTS[key]);
+  }
+  setDirection(DEFAULTS.horizontal);
+};
+
+// 拖标题栏移动面板；没拖动的单击 = 折叠/展开
+const panel = $('panel'), head = $('panelHead');
+let panelDrag = null;
+head.addEventListener('pointerdown', e => {
+  const r = panel.getBoundingClientRect();
+  panelDrag = { x: e.clientX, y: e.clientY, left: r.left, top: r.top, moved: false };
+  head.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+head.addEventListener('pointermove', e => {
+  if (!panelDrag) return;
+  const dx = e.clientX - panelDrag.x, dy = e.clientY - panelDrag.y;
+  if (Math.abs(dx) + Math.abs(dy) > 4) panelDrag.moved = true;
+  if (panelDrag.moved) {
+    panel.style.left = Math.min(Math.max(0, panelDrag.left + dx), innerWidth - panel.offsetWidth) + 'px';
+    panel.style.top = Math.min(Math.max(0, panelDrag.top + dy), innerHeight - 36) + 'px';
+    panel.style.right = 'auto';
+  }
+});
+head.addEventListener('pointerup', () => {
+  if (panelDrag && !panelDrag.moved) {
+    const folded = panel.classList.toggle('folded');
+    $('foldIcon').textContent = folded ? '+' : '−';
+  }
+  panelDrag = null;
+});
+</script>
+</body>
+</html>
