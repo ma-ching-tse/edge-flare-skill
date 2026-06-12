@@ -1,6 +1,6 @@
 # Edge Flare — WebGL 图片扭曲画廊 Skill
 
-[English](#english) | 在线演示 **Live Demo** → `https://<your-username>.github.io/<repo>/`
+[English](#english) | 在线演示 **Live Demo** → https://ma-ching-tse.github.io/edge-flare-skill/
 
 滚动画廊中的图片滑到视口边缘时，以整排共享的中线为轴**扇形翻折张开**，并伴随
 CRT 风格色散。效果逆向自 [system.studio/work/patch](https://system.studio/work/patch)
@@ -21,7 +21,7 @@ CRT 风格色散。效果逆向自 [system.studio/work/patch](https://system.stu
 直接打开 demo：
 
 ```bash
-git clone <this-repo> && cd <this-repo>
+git clone https://github.com/ma-ching-tse/edge-flare-skill.git && cd edge-flare-skill
 open index.html        # 或双击，无需任何安装
 ```
 
